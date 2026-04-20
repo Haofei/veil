@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	defaultProxy  = "127.0.0.1:1080"
-	controlSocket = "/tmp/vpn-control.sock"
+	defaultProxy = "127.0.0.1:1080"
 )
+
+var controlSocket = "/tmp/vpn-control.sock"
 
 var (
 	homeDir string
