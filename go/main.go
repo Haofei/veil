@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -11,218 +12,347 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/xtls/xray-core/common/cmdarg"
+	"github.com/xtls/xray-core/core"
+	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
 const (
-	defaultConfig = "config.json"
 	defaultProxy  = "127.0.0.1:1080"
+	controlSocket = "/tmp/vpn-control.sock"
 )
 
 var (
-	homeDir   string
-	config    string
-	proxy     string
-	pidFile   string
-	logFile   string
+	homeDir string
+	config  string
+	proxy   string
+	pidFile string
+	logFile string
+
+	xrayInstance *core.Instance
+	xrayMu       sync.Mutex
 )
 
 func init() {
 	homeDir, _ = os.UserHomeDir()
 	vpnDir := filepath.Join(homeDir, "vpn")
-	config = filepath.Join(vpnDir, defaultConfig)
+	config = filepath.Join(vpnDir, "config.json")
 	proxy = defaultProxy
 	pidFile = filepath.Join(vpnDir, "vpn.pid")
 	logFile = filepath.Join(vpnDir, "vpn.log")
 }
 
-// ── 工具函数 ──────────────────────────────────────────
+// ── Xray 进程内管理 ────────────────────────────────────
 
-func readPid() (int, error) {
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		return 0, err
+func startXray() error {
+	if _, err := os.Stat(config); os.IsNotExist(err) {
+		return fmt.Errorf("配置文件不存在 %s", config)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return 0, err
-	}
-	return pid, nil
-}
 
-func isRunning() bool {
-	pid, err := readPid()
+	configFiles := cmdarg.Arg{config}
+	cfg, err := core.LoadConfig("auto", configFiles)
 	if err != nil {
-		return false
+		return fmt.Errorf("加载配置失败: %w", err)
 	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return proc.Signal(syscall.Signal(0)) == nil
-}
 
-func ensureRunning() {
-	if !isRunning() {
-		fmt.Println("VPN 未运行，正在启动...")
-		startCmd()
-		time.Sleep(1 * time.Second)
-	}
-}
-
-func checkXray() error {
-	_, err := exec.LookPath("xray")
+	instance, err := core.New(cfg)
 	if err != nil {
-		fmt.Println("错误: xray 未安装")
-		fmt.Println()
-		fmt.Println("安装方式 (选一个):")
-		fmt.Println("  brew install xray")
-		fmt.Println("  bash -c \"$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)\" @ install")
-		return fmt.Errorf("xray 未安装")
+		return fmt.Errorf("创建实例失败: %w", err)
 	}
+
+	if err := instance.Start(); err != nil {
+		return fmt.Errorf("启动失败: %w", err)
+	}
+
+	xrayMu.Lock()
+	xrayInstance = instance
+	xrayMu.Unlock()
+
+	os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0644)
+
+	runtime.GC()
+	debug.FreeOSMemory()
+
 	return nil
 }
 
-func proxyHTTPClient() *http.Client {
-	return &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(parseProxyURL()),
-			DialContext: (&net.Dialer{
-				Timeout: 10 * time.Second,
-			}).DialContext,
-		},
-		Timeout: 60 * time.Second,
+func stopXray() {
+	xrayMu.Lock()
+	defer xrayMu.Unlock()
+	if xrayInstance != nil {
+		xrayInstance.Close()
+		xrayInstance = nil
+	}
+	os.Remove(pidFile)
+}
+
+// ── 控制协议 (Unix Socket) ────────────────────────────
+// 后台 VPN 进程监听 unix socket，CLI 通过它发命令
+
+type ControlMsg struct {
+	Action string `json:"action"` // status | stop
+}
+
+type ControlReply struct {
+	OK     bool   `json:"ok"`
+	Status string `json:"status"`
+}
+
+func startControlListener() error {
+	os.Remove(controlSocket)
+
+	l, err := net.Listen("unix", controlSocket)
+	if err != nil {
+		return fmt.Errorf("控制 socket 监听失败: %w", err)
+	}
+	os.Chmod(controlSocket, 0600)
+
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go handleControlConn(conn)
+		}
+	}()
+
+	return nil
+}
+
+func handleControlConn(conn net.Conn) {
+	defer conn.Close()
+
+	var msg ControlMsg
+	if err := json.NewDecoder(conn).Decode(&msg); err != nil {
+		return
+	}
+
+	switch msg.Action {
+	case "status":
+		xrayMu.Lock()
+		running := xrayInstance != nil
+		xrayMu.Unlock()
+		reply := ControlReply{OK: true}
+		if running {
+			reply.Status = fmt.Sprintf("running (xray-core %s)", core.Version())
+		} else {
+			reply.Status = "stopped"
+		}
+		json.NewEncoder(conn).Encode(reply)
+
+	case "stop":
+		reply := ControlReply{OK: true, Status: "stopping"}
+		json.NewEncoder(conn).Encode(reply)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			stopXray()
+			os.Remove(controlSocket)
+			os.Exit(0)
+		}()
 	}
 }
 
-func parseProxyURL() *url.URL {
-	// socks5://127.0.0.1:1080
+func sendControl(msg ControlMsg) (ControlReply, error) {
+	conn, err := net.DialTimeout("unix", controlSocket, 3*time.Second)
+	if err != nil {
+		return ControlReply{}, fmt.Errorf("VPN 未运行")
+	}
+	defer conn.Close()
+
+	if err := json.NewEncoder(conn).Encode(msg); err != nil {
+		return ControlReply{}, err
+	}
+
+	var reply ControlReply
+	if err := json.NewDecoder(conn).Decode(&reply); err != nil {
+		return ControlReply{}, err
+	}
+	return reply, nil
+}
+
+// ── 工具函数 ──────────────────────────────────────────
+
+func isRunningViaControl() bool {
+	_, err := sendControl(ControlMsg{Action: "status"})
+	return err == nil
+}
+
+func ensureRunning() {
+	if !isRunningViaControl() {
+		fmt.Println("VPN 未运行，正在启动...")
+		runDaemon()
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func proxyHTTPClient(timeout time.Duration) *http.Client {
 	host := proxy
 	if strings.HasPrefix(host, "socks5://") {
 		host = strings.TrimPrefix(host, "socks5://")
 	}
-	return &url.URL{Scheme: "socks5", Host: host}
+	proxyURL := &url.URL{Scheme: "socks5", Host: host}
+
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			DialContext: (&net.Dialer{
+				Timeout: 10 * time.Second,
+			}).DialContext,
+		},
+		Timeout: timeout,
+	}
 }
 
-// ── 主命令 ──────────────────────────────────────────
+// ── Daemon 模式 (后台常驻) ─────────────────────────────
+
+func runDaemon() {
+	args := []string{os.Args[0], "_daemon"}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdout, _ = os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	cmd.Stderr = cmd.Stdout
+	cmd.Start()
+}
+
+func daemonMain() {
+	// 重定向 stdout/stderr 到日志
+	logF, _ := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	os.Stdout = logF
+	os.Stderr = logF
+
+	fmt.Fprintf(logF, "\n=== VPN 启动 %s ===\n", time.Now().Format("2006-01-02 15:04:05"))
+
+	if err := startXray(); err != nil {
+		fmt.Fprintf(logF, "启动失败: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Fprintf(logF, "VPN 已启动 (xray-core %s)\n", core.Version())
+
+	// 启动控制 socket
+	if err := startControlListener(); err != nil {
+		fmt.Fprintf(logF, "控制 socket 失败: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 等待信号或 stop 命令
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	// 同时监控 xray 实例是否被关闭
+	doneCh := make(chan struct{})
+	go func() {
+		// 简单轮询
+		for {
+			time.Sleep(1 * time.Second)
+			xrayMu.Lock()
+			running := xrayInstance != nil
+			xrayMu.Unlock()
+			if !running {
+				doneCh <- struct{}{}
+				return
+			}
+		}
+	}()
+
+	select {
+	case sig := <-sigCh:
+		fmt.Fprintf(logF, "收到信号: %v\n", sig)
+	case <-doneCh:
+		fmt.Fprintf(logF, "xray 实例已关闭\n")
+	}
+
+	stopXray()
+	os.Remove(controlSocket)
+}
+
+// ── CLI 命令 ──────────────────────────────────────────
 
 func startCmd() {
-	if err := checkXray(); err != nil {
-		os.Exit(1)
+	if isRunningViaControl() {
+		fmt.Println("VPN 已在运行")
+		return
 	}
 
-	if isRunning() {
-		pid, _ := readPid()
-		fmt.Printf("VPN 已在运行 (PID %d)\n", pid)
-		os.Exit(1)
-	}
-
+	// 检查配置
 	if _, err := os.Stat(config); os.IsNotExist(err) {
 		fmt.Printf("错误: 配置文件不存在 %s\n", config)
 		os.Exit(1)
 	}
 
-	fmt.Println("正在启动 VPN...")
-
-	logF, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		fmt.Printf("错误: 无法打开日志文件 %s\n", logFile)
-		os.Exit(1)
-	}
-	defer logF.Close()
-
-	cmd := exec.Command("xray", "run", "-c", config)
-	cmd.Stdout = logF
-	cmd.Stderr = logF
-
-	if err := cmd.Start(); err != nil {
-		fmt.Printf("启动失败: %v\n", err)
-		os.Exit(1)
-	}
-
-	pid := cmd.Process.Pid
-	os.WriteFile(pidFile, []byte(strconv.Itoa(pid)), 0644)
-
-	// 等待确认进程存活
+	runDaemon()
 	time.Sleep(2 * time.Second)
-	if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+
+	if isRunningViaControl() {
+		reply, _ := sendControl(ControlMsg{Action: "status"})
+		fmt.Printf("VPN 已启动 [%s]\n", reply.Status)
+		fmt.Printf("SOCKS5 代理: %s\n", proxy)
+	} else {
 		fmt.Printf("启动失败，查看日志: %s\n", logFile)
-		os.Remove(pidFile)
 		os.Exit(1)
 	}
-
-	fmt.Printf("VPN 已启动 (PID %d)\n", pid)
-	fmt.Printf("SOCKS5 代理: %s\n", proxy)
 }
 
 func stopCmd() {
-	pid, err := readPid()
-	if err != nil {
-		fmt.Println("VPN 未运行")
-		return
-	}
-
-	proc, err := os.FindProcess(pid)
+	reply, err := sendControl(ControlMsg{Action: "stop"})
 	if err != nil {
 		fmt.Println("VPN 未运行")
 		os.Remove(pidFile)
 		return
 	}
-
-	if proc.Signal(syscall.Signal(0)) != nil {
-		fmt.Println("VPN 未运行 (残留 PID 已清理)")
-		os.Remove(pidFile)
-		return
+	if reply.OK {
+		fmt.Println("VPN 已停止")
 	}
-
-	proc.Signal(syscall.SIGTERM)
-	fmt.Printf("VPN 已停止 (原 PID %d)\n", pid)
 	os.Remove(pidFile)
+	time.Sleep(500 * time.Millisecond)
+	os.Remove(controlSocket)
 }
 
 func statusCmd() {
-	if isRunning() {
-		pid, _ := readPid()
-		fmt.Printf("VPN 运行中 (PID %d)\n", pid)
-		fmt.Printf("代理: socks5://%s\n", proxy)
-	} else {
+	reply, err := sendControl(ControlMsg{Action: "status"})
+	if err != nil {
 		fmt.Println("VPN 未运行")
 		os.Remove(pidFile)
+		return
 	}
+	fmt.Printf("VPN 运行中 [%s]\n", reply.Status)
+	fmt.Printf("代理: socks5://%s\n", proxy)
 }
 
 func testCmd() {
 	ensureRunning()
 	fmt.Println("=== 连通性测试 ===")
 
-	client := proxyHTTPClient()
+	client := proxyHTTPClient(15 * time.Second)
 
-	// 出口 IP
 	fmt.Println()
 	fmt.Println("--- 出口 IP ---")
-	if ip, err := fetchString(client, "https://api.ipify.org", 10*time.Second); err == nil {
+	if ip, err := fetchString(client, "https://api.ipify.org"); err == nil {
 		fmt.Printf("出口 IP: %s\n", ip)
 	} else {
 		fmt.Println("获取 IP 失败")
 		os.Exit(1)
 	}
 
-	// Google
 	fmt.Println()
 	fmt.Println("--- Google ---")
-	if code, err := fetchStatus(client, "https://www.google.com", 10*time.Second); err == nil && code == 200 {
+	if code, err := fetchStatus(client, "https://www.google.com"); err == nil && code == 200 {
 		fmt.Printf("Google: OK (%d)\n", code)
 	} else {
 		fmt.Printf("Google: FAIL (%v)\n", err)
 	}
 
-	// 延迟
 	fmt.Println()
 	fmt.Println("--- 延迟 ---")
-	if latency, err := fetchLatency(client, "https://www.apple.com", 10*time.Second); err == nil {
+	if latency, err := fetchLatency(client, "https://www.apple.com"); err == nil {
 		fmt.Printf("apple.com: %.3fs\n", latency.Seconds())
 	} else {
 		fmt.Println("apple.com: 超时")
@@ -233,22 +363,13 @@ func speedCmd() {
 	ensureRunning()
 	fmt.Println("=== 测速 ===")
 
-	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(parseProxyURL()),
-			DialContext: (&net.Dialer{
-				Timeout: 15 * time.Second,
-			}).DialContext,
-		},
-		Timeout: 120 * time.Second,
-	}
+	client := proxyHTTPClient(120 * time.Second)
 
-	// 延迟测试
 	fmt.Println()
 	fmt.Println("--- 延迟 (5次平均) ---")
 	var total time.Duration
 	for i := 1; i <= 5; i++ {
-		lat, err := fetchLatency(client, "https://www.google.com", 10*time.Second)
+		lat, err := fetchLatency(client, "https://www.google.com")
 		if err != nil {
 			fmt.Printf("  #%d: 超时\n", i)
 			continue
@@ -259,7 +380,6 @@ func speedCmd() {
 	avg := total / 5
 	fmt.Printf("  平均: %.3fs\n", avg.Seconds())
 
-	// 下载测速
 	fmt.Println()
 	dlTest(client, "10MB", 10_000_000)
 	dlTest(client, "50MB", 50_000_000)
@@ -267,6 +387,10 @@ func speedCmd() {
 	fmt.Println()
 	fmt.Println("=== 汇总 ===")
 	fmt.Printf("  平均延迟: %.3fs\n", avg.Seconds())
+}
+
+func versionCmd() {
+	fmt.Printf("vpn 1.0.0 (xray-core %s)\n", core.Version())
 }
 
 // ── 内部函数 ──────────────────────────────────────────
@@ -299,11 +423,8 @@ func dlTest(client *http.Client, label string, bytes int) {
 		sizeMB, speedMB, mbps, elapsed.Seconds())
 }
 
-func fetchString(client *http.Client, url string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	resp, err := client.Do(req)
+func fetchString(client *http.Client, rawURL string) (string, error) {
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return "", err
 	}
@@ -312,11 +433,8 @@ func fetchString(client *http.Client, url string, timeout time.Duration) (string
 	return strings.TrimSpace(string(data)), nil
 }
 
-func fetchStatus(client *http.Client, url string, timeout time.Duration) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	resp, err := client.Do(req)
+func fetchStatus(client *http.Client, rawURL string) (int, error) {
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return 0, err
 	}
@@ -324,10 +442,8 @@ func fetchStatus(client *http.Client, url string, timeout time.Duration) (int, e
 	return resp.StatusCode, nil
 }
 
-func fetchLatency(client *http.Client, url string, timeout time.Duration) (time.Duration, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+func fetchLatency(client *http.Client, rawURL string) (time.Duration, error) {
+	req, _ := http.NewRequest("GET", rawURL, nil)
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -339,31 +455,30 @@ func fetchLatency(client *http.Client, url string, timeout time.Duration) (time.
 }
 
 func printUsage() {
-	fmt.Printf("用法: %s {start|stop|status|test|speed|restart}\n", os.Args[0])
+	fmt.Printf("用法: %s {start|stop|status|test|speed|restart|version}\n", os.Args[0])
 	fmt.Println()
-	fmt.Println("  start    启动代理")
+	fmt.Println("  start    启动代理 (后台常驻)")
 	fmt.Println("  stop     停止代理")
 	fmt.Println("  status   查看状态")
 	fmt.Println("  test     测试连通性")
 	fmt.Println("  speed    测速 (延迟 + 下载)")
 	fmt.Println("  restart  重启代理")
+	fmt.Println("  version  版本信息")
 }
 
 // ── 入口 ──────────────────────────────────────────────
 
 func main() {
+	// daemon 模式: 由 start 命令 fork 出来，后台常驻运行 xray
+	if len(os.Args) >= 2 && os.Args[1] == "_daemon" {
+		daemonMain()
+		return
+	}
+
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
 	}
-
-	// 优雅处理信号
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		os.Exit(0)
-	}()
 
 	switch os.Args[1] {
 	case "start":
@@ -380,6 +495,8 @@ func main() {
 		stopCmd()
 		time.Sleep(1 * time.Second)
 		startCmd()
+	case "version":
+		versionCmd()
 	default:
 		printUsage()
 		os.Exit(1)
