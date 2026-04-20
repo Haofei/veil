@@ -9,6 +9,19 @@ PROXY="socks5://127.0.0.1:1080"
 PID_FILE="$HOME/vpn/vpn.pid"
 LOG_FILE="$HOME/vpn/vpn.log"
 
+# ── 前置检查 ──────────────────────────────────────────
+
+check_xray() {
+    if ! command -v xray &>/dev/null; then
+        echo "错误: xray 未安装"
+        echo ""
+        echo "安装方式 (选一个):"
+        echo "  brew install xray"
+        echo "  bash -c \"\$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)\" @ install"
+        return 1
+    fi
+}
+
 # ── 工具函数 ──────────────────────────────────────────
 
 read_pid() {
@@ -32,6 +45,8 @@ ensure_running() {
 # ── 主命令 ──────────────────────────────────────────
 
 start() {
+    check_xray || return 1
+
     if is_running; then
         echo "VPN 已在运行 (PID $(read_pid))"
         return 1
