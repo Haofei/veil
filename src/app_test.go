@@ -2,25 +2,38 @@ package main
 
 import (
 	"bytes"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type fakeXrayRuntime struct {
+	mu            sync.Mutex
 	running       bool
 	version       string
 	startErr      error
+	startErrs     []error
 	startedConfig string
 	stopped       bool
+	startCalls    int
+	stopCalls     int
 }
 
 func (f *fakeXrayRuntime) Start(configPath, pidFile string) error {
-	if f.startErr != nil {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.startCalls++
+	if len(f.startErrs) > 0 {
+		err := f.startErrs[0]
+		f.startErrs = f.startErrs[1:]
+		if err != nil {
+			return err
+		}
+	} else if f.startErr != nil {
 		return f.startErr
 	}
 	f.startedConfig = configPath
@@ -29,32 +42,68 @@ func (f *fakeXrayRuntime) Start(configPath, pidFile string) error {
 }
 
 func (f *fakeXrayRuntime) Stop(pidFile string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	f.running = false
 	f.stopped = true
+	f.stopCalls++
 }
 
 func (f *fakeXrayRuntime) IsRunning() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	return f.running
 }
 
 func (f *fakeXrayRuntime) Version() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	if f.version != "" {
 		return f.version
 	}
 	return "test"
 }
 
+func (f *fakeXrayRuntime) wasStopped() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.stopped
+}
+
+func (f *fakeXrayRuntime) activeStartedConfig() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.startedConfig
+}
+
+func (f *fakeXrayRuntime) counts() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.startCalls, f.stopCalls
+}
+
 func newTestApplication(t *testing.T) (*application, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 
 	homeDir := t.TempDir()
-	controlSocket := filepath.Join(os.TempDir(), fmt.Sprintf("veil-test-%s.sock", filepath.Base(homeDir)))
+	socketDir, err := os.MkdirTemp("", "veil-sock-")
+	if err != nil {
+		t.Fatalf("create socket dir: %v", err)
+	}
+	controlSocket := filepath.Join(socketDir, "control.sock")
 	app := newApplication(newAppPaths(homeDir, controlSocket))
 	if err := os.MkdirAll(app.paths.VeilDir, 0755); err != nil {
 		t.Fatalf("create veil dir: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = os.Remove(controlSocket)
+		_ = os.RemoveAll(socketDir)
 	})
 	out := &bytes.Buffer{}
 	errOut := &bytes.Buffer{}
@@ -145,7 +194,7 @@ func TestStartCmdLaunchesDaemonAndPrintsStatus(t *testing.T) {
 			t.Fatalf("unexpected action: %s", msg.Action)
 		}
 		if !running {
-			return ControlReply{}, errors.New("not running")
+			return ControlReply{}, errControlUnavailable
 		}
 		return ControlReply{OK: true, Status: "running (xray-core test)", Config: "default"}, nil
 	}

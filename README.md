@@ -90,7 +90,7 @@ veil proxy status
 ```
 
 - SOCKS5 代理监听 `127.0.0.1:1080`
-- Unix socket 控制：`/tmp/veil-control.sock`
+- Unix socket 控制：`~/veil/control.sock`
 - 单二进制，Go 编译，无外部依赖
 
 ## 技术架构

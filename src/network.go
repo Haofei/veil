@@ -27,13 +27,8 @@ func normalizeProxyHost(proxyAddr string) string {
 func splitProxyEndpoint(proxyAddr string) (string, string) {
 	host := normalizeProxyHost(proxyAddr)
 	parsedHost, parsedPort, err := net.SplitHostPort(host)
-	if err == nil {
+	if err == nil && parsedHost != "" && parsedPort != "" {
 		return parsedHost, parsedPort
-	}
-
-	parts := strings.Split(host, ":")
-	if len(parts) == 2 {
-		return parts[0], parts[1]
 	}
 
 	return "127.0.0.1", "1080"
@@ -65,6 +60,10 @@ func fetchString(client *http.Client, rawURL string) (string, error) {
 		return "", err
 	}
 
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("unexpected status: %s", resp.Status)
+	}
+
 	return strings.TrimSpace(string(data)), nil
 }
 
@@ -74,6 +73,10 @@ func fetchStatus(client *http.Client, rawURL string) (int, error) {
 		return 0, err
 	}
 	defer resp.Body.Close()
+
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return 0, err
+	}
 
 	return resp.StatusCode, nil
 }
@@ -99,7 +102,7 @@ func fetchLatency(client *http.Client, rawURL string) (time.Duration, error) {
 }
 
 func runDownloadTest(client *http.Client, rawURL string) (downloadMetrics, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), downloadTimeout(client))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -122,6 +125,14 @@ func runDownloadTest(client *http.Client, rawURL string) (downloadMetrics, error
 	return downloadMetrics{WrittenBytes: written, Elapsed: time.Since(start)}, nil
 }
 
+func downloadTimeout(client *http.Client) time.Duration {
+	if client != nil && client.Timeout > 0 {
+		return client.Timeout
+	}
+
+	return 60 * time.Second
+}
+
 func (m downloadMetrics) sizeMB() float64 {
 	return float64(m.WrittenBytes) / 1048576
 }
@@ -139,7 +150,7 @@ func (m downloadMetrics) speedMBPS() float64 {
 }
 
 func (m downloadMetrics) speedMbps() float64 {
-	return m.speedBPS() * 8 / 1048576
+	return m.speedBPS() * 8 / 1000000
 }
 
 func averageLatency(samples []time.Duration) (time.Duration, bool) {

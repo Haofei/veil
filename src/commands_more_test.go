@@ -7,11 +7,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func helperCommandFactory(output string) commandFactory {
+	return helperCommandFactoryWithExit(output, 0)
+}
+
+func helperCommandFactoryWithExit(output string, exitCode int) commandFactory {
 	return func(name string, args ...string) *exec.Cmd {
 		cmdArgs := []string{"-test.run=TestCommandHelperProcess", "--", name}
 		cmdArgs = append(cmdArgs, args...)
@@ -19,6 +24,7 @@ func helperCommandFactory(output string) commandFactory {
 		cmd.Env = append(os.Environ(),
 			"GO_WANT_HELPER_PROCESS=1",
 			"HELPER_STDOUT="+output,
+			fmt.Sprintf("HELPER_EXIT_CODE=%d", exitCode),
 		)
 		return cmd
 	}
@@ -30,7 +36,13 @@ func TestCommandHelperProcess(t *testing.T) {
 	}
 
 	_, _ = fmt.Fprint(os.Stdout, os.Getenv("HELPER_STDOUT"))
-	os.Exit(0)
+	code := 0
+	if value := os.Getenv("HELPER_EXIT_CODE"); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil {
+			code = parsed
+		}
+	}
+	os.Exit(code)
 }
 
 func writeEndpointConfig(t *testing.T, app *application, name, endpoint string) string {
@@ -69,7 +81,7 @@ func TestEnsureRunningStartsDaemonWhenStopped(t *testing.T) {
 			t.Fatalf("unexpected action: %s", msg.Action)
 		}
 		if !running {
-			return ControlReply{}, fmt.Errorf("not running")
+			return ControlReply{}, errControlUnavailable
 		}
 		return ControlReply{OK: true, Status: "running (xray-core test)", Config: "default"}, nil
 	}
@@ -89,9 +101,6 @@ func TestEnsureRunningStartsDaemonWhenStopped(t *testing.T) {
 
 func TestStopCmdRunning(t *testing.T) {
 	app, out, _ := newTestApplication(t)
-	if err := os.WriteFile(app.paths.PIDFile, []byte("123"), 0644); err != nil {
-		t.Fatalf("write pid: %v", err)
-	}
 	app.controlSender = func(msg ControlMsg) (ControlReply, error) {
 		if msg.Action != "stop" {
 			t.Fatalf("unexpected action: %s", msg.Action)
@@ -105,9 +114,6 @@ func TestStopCmdRunning(t *testing.T) {
 
 	if !strings.Contains(out.String(), "Veil 已停止") {
 		t.Fatalf("unexpected output: %s", out.String())
-	}
-	if _, err := os.Stat(app.paths.PIDFile); !os.IsNotExist(err) {
-		t.Fatalf("pid file should be removed, stat err = %v", err)
 	}
 }
 
@@ -265,7 +271,7 @@ func TestDefaultDownloadURL(t *testing.T) {
 func TestProxyOnCmdRequiresRunning(t *testing.T) {
 	app, _, errOut := newTestApplication(t)
 	app.controlSender = func(msg ControlMsg) (ControlReply, error) {
-		return ControlReply{}, fmt.Errorf("not running")
+		return ControlReply{}, errControlUnavailable
 	}
 
 	if err := app.proxyOnCmd(); err == nil {

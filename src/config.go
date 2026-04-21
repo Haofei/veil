@@ -58,7 +58,7 @@ func (a *application) useConfig(name string) error {
 	source := a.configPath(name)
 	if _, err := os.Stat(source); err != nil {
 		if os.IsNotExist(err) {
-			configs, listErr := a.listConfigs()
+			configs, listErr := a.listConfigsFn()
 			if listErr != nil {
 				return fmt.Errorf("读取配置列表失败: %w", listErr)
 			}

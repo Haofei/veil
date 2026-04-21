@@ -39,29 +39,78 @@ func (a *application) daemonMain() int {
 
 	a.logger().Printf("Veil 已启动 (xray-core %s, 配置: %s)", a.runtime.Version(), a.activeConfigName())
 
-	listener, err := a.startControlListener()
+	listenerStarter := a.controlListenerStarter
+	if listenerStarter == nil {
+		listenerStarter = a.startControlListener
+	}
+
+	listener, err := listenerStarter()
 	if err != nil {
 		a.logger().Printf("控制 socket 失败: %v", err)
 		return 1
 	}
 	defer listener.Close()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
+	shutdownCh := make(chan struct{}, 1)
+	previousRequestShutdown := a.swapRequestShutdown(func() {
+		select {
+		case shutdownCh <- struct{}{}:
+		default:
+		}
+	})
+	defer func() {
+		a.swapRequestShutdown(previousRequestShutdown)
+	}()
 
-	reconnectCh := a.reconnectSignal(reconnectCheckInterval, reconnectThreshold)
+	sigCh := make(chan os.Signal, 1)
+	notify := a.signalNotify
+	if notify == nil {
+		notify = signal.Notify
+	}
+	stopNotify := a.signalStop
+	if stopNotify == nil {
+		stopNotify = signal.Stop
+	}
+	notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer stopNotify(sigCh)
+
+	reconnectStop := make(chan struct{})
+	closeReconnectStop := func() {
+		if reconnectStop != nil {
+			close(reconnectStop)
+			reconnectStop = nil
+		}
+	}
+	defer closeReconnectStop()
+	reconnectFn := a.reconnectSignalFn
+	if reconnectFn == nil {
+		reconnectFn = func(interval time.Duration, threshold int) <-chan struct{} {
+			return a.reconnectSignalUntil(interval, threshold, reconnectStop)
+		}
+	}
+	reconnectCh := reconnectFn(reconnectCheckInterval, reconnectThreshold)
+
+	stopDaemon := func(reason string) int {
+		if reason != "" {
+			a.logger().Println(reason)
+		}
+		a.runtime.Stop(a.paths.PIDFile)
+		_ = os.Remove(a.paths.ControlSocket)
+		return 0
+	}
 
 	for {
 		select {
 		case sig := <-sigCh:
-			a.logger().Printf("收到信号: %v", sig)
-			a.runtime.Stop(a.paths.PIDFile)
-			_ = os.Remove(a.paths.ControlSocket)
-			return 0
+			return stopDaemon(fmt.Sprintf("收到信号: %v", sig))
+
+		case <-shutdownCh:
+			return stopDaemon("收到 stop 命令，正在退出")
 
 		case <-reconnectCh:
 			a.logger().Printf("检测到 xray 异常退出，5秒后自动重连...")
+			closeReconnectStop()
+			reconnectStop = make(chan struct{})
 			a.sleep(5 * time.Second)
 			a.runtime.Stop(a.paths.PIDFile)
 
@@ -78,12 +127,16 @@ func (a *application) daemonMain() int {
 			}
 
 			a.logger().Printf("自动重连成功 (配置: %s)", a.activeConfigName())
-			reconnectCh = a.reconnectSignal(reconnectCheckInterval, reconnectThreshold)
+			reconnectCh = reconnectFn(reconnectCheckInterval, reconnectThreshold)
 		}
 	}
 }
 
 func (a *application) reconnectSignal(interval time.Duration, threshold int) <-chan struct{} {
+	return a.reconnectSignalUntil(interval, threshold, nil)
+}
+
+func (a *application) reconnectSignalUntil(interval time.Duration, threshold int, done <-chan struct{}) <-chan struct{} {
 	ch := make(chan struct{}, 1)
 
 	go func() {
@@ -91,17 +144,23 @@ func (a *application) reconnectSignal(interval time.Duration, threshold int) <-c
 		defer ticker.Stop()
 
 		consecutiveFails := 0
-		for range ticker.C {
-			if !a.runtime.IsRunning() {
-				consecutiveFails++
-				if consecutiveFails >= threshold {
-					ch <- struct{}{}
-					return
+		for {
+			select {
+			case <-ticker.C:
+				if !a.runtime.IsRunning() {
+					consecutiveFails++
+					if consecutiveFails >= threshold {
+						ch <- struct{}{}
+						return
+					}
+					continue
 				}
-				continue
-			}
 
-			consecutiveFails = 0
+				consecutiveFails = 0
+
+			case <-done:
+				return
+			}
 		}
 	}()
 

@@ -13,9 +13,25 @@ import (
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
+type xrayInstance interface {
+	Start() error
+	Close() error
+}
+
+var (
+	loadXrayConfig = func(configPath string) (*core.Config, error) {
+		return core.LoadConfig("auto", cmdarg.Arg{configPath})
+	}
+	newXrayInstance = func(cfg *core.Config) (xrayInstance, error) {
+		return core.New(cfg)
+	}
+	writePIDFile = os.WriteFile
+	processID    = os.Getpid
+)
+
 type xrayRuntime struct {
 	mu       sync.Mutex
-	instance *core.Instance
+	instance xrayInstance
 }
 
 func (r *xrayRuntime) Start(configPath, pidFile string) error {
@@ -26,13 +42,12 @@ func (r *xrayRuntime) Start(configPath, pidFile string) error {
 		return fmt.Errorf("读取配置失败: %w", err)
 	}
 
-	configFiles := cmdarg.Arg{configPath}
-	cfg, err := core.LoadConfig("auto", configFiles)
+	cfg, err := loadXrayConfig(configPath)
 	if err != nil {
 		return fmt.Errorf("加载配置失败: %w", err)
 	}
 
-	instance, err := core.New(cfg)
+	instance, err := newXrayInstance(cfg)
 	if err != nil {
 		return fmt.Errorf("创建实例失败: %w", err)
 	}
@@ -41,7 +56,7 @@ func (r *xrayRuntime) Start(configPath, pidFile string) error {
 		return fmt.Errorf("启动失败: %w", err)
 	}
 
-	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0644); err != nil {
+	if err := writePIDFile(pidFile, []byte(strconv.Itoa(processID())), 0600); err != nil {
 		_ = instance.Close()
 		return fmt.Errorf("写入 pid 失败: %w", err)
 	}

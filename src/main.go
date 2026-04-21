@@ -2,6 +2,8 @@ package main
 
 import "os"
 
+var mainExit = os.Exit
+
 func main() {
-	os.Exit(defaultApp.run(os.Args))
+	mainExit(defaultApp.run(os.Args))
 }

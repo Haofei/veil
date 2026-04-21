@@ -30,13 +30,9 @@ func (a *application) run(args []string) int {
 			return 1
 		}
 	case "stop":
-		if err := a.stopCmd(); err != nil {
-			return 1
-		}
+		_ = a.stopCmd()
 	case "status":
-		if err := a.statusCmd(); err != nil {
-			return 1
-		}
+		_ = a.statusCmd()
 	case "test":
 		if err := a.testCmd(); err != nil {
 			return 1
@@ -46,9 +42,7 @@ func (a *application) run(args []string) int {
 			return 1
 		}
 	case "restart":
-		if err := a.stopCmd(); err != nil {
-			return 1
-		}
+		_ = a.stopCmd()
 		a.sleep(1 * time.Second)
 		if err := a.startCmd(); err != nil {
 			return 1
@@ -133,7 +127,12 @@ func (a *application) printUsage() {
 }
 
 func (a *application) ensureRunning() error {
-	if a.isRunningViaControl() {
+	running, err := a.controlReachable()
+	if err != nil {
+		return err
+	}
+
+	if running {
 		return nil
 	}
 
@@ -147,7 +146,13 @@ func (a *application) ensureRunning() error {
 }
 
 func (a *application) startCmd() error {
-	if a.isRunningViaControl() {
+	running, err := a.controlReachable()
+	if err != nil {
+		fmt.Fprintf(a.errOut, "检查运行状态失败: %v\n", err)
+		return err
+	}
+
+	if running {
 		fmt.Fprintln(a.out, "Veil 已在运行")
 		return nil
 	}
@@ -198,27 +203,39 @@ func (a *application) startCmd() error {
 func (a *application) stopCmd() error {
 	reply, err := a.sendControl(ControlMsg{Action: "stop"})
 	if err != nil {
-		fmt.Fprintln(a.out, "Veil 未运行")
-		_ = os.Remove(a.paths.PIDFile)
-		return nil
+		if errors.Is(err, errControlUnavailable) {
+			fmt.Fprintln(a.out, "Veil 未运行")
+			return nil
+		}
+
+		fmt.Fprintf(a.errOut, "停止失败: %v\n", err)
+		return err
 	}
 
-	if reply.OK {
-		fmt.Fprintln(a.out, "Veil 已停止")
+	if !reply.OK {
+		stopErr := errors.New("停止失败")
+		if reply.Message != "" {
+			stopErr = errors.New(reply.Message)
+		}
+
+		fmt.Fprintf(a.errOut, "停止失败: %v\n", stopErr)
+		return stopErr
 	}
 
-	_ = os.Remove(a.paths.PIDFile)
-	a.sleep(500 * time.Millisecond)
-	_ = os.Remove(a.paths.ControlSocket)
+	fmt.Fprintln(a.out, "Veil 已停止")
 	return nil
 }
 
 func (a *application) statusCmd() error {
 	reply, err := a.sendControl(ControlMsg{Action: "status"})
 	if err != nil {
-		fmt.Fprintln(a.out, "Veil 未运行")
-		_ = os.Remove(a.paths.PIDFile)
-		return nil
+		if errors.Is(err, errControlUnavailable) {
+			fmt.Fprintln(a.out, "Veil 未运行")
+			return nil
+		}
+
+		fmt.Fprintf(a.errOut, "读取状态失败: %v\n", err)
+		return err
 	}
 
 	fmt.Fprintf(a.out, "Veil 运行中 [%s, 配置: %s]\n", reply.Status, reply.Config)
@@ -231,39 +248,50 @@ func (a *application) testCmd() error {
 		return err
 	}
 
+	var firstErr error
+
 	fmt.Fprintln(a.out, "=== 连通性测试 ===")
-	client := proxyHTTPClient(a.proxy, 15*time.Second)
+	client := a.proxyClient(a.proxy, 15*time.Second)
 
 	fmt.Fprintln(a.out)
 	fmt.Fprintln(a.out, "--- 出口 IP ---")
-	if ip, err := fetchString(client, "https://api.ipify.org"); err == nil {
+	if ip, err := a.fetchStringFn(client, "https://api.ipify.org"); err == nil {
 		fmt.Fprintf(a.out, "出口 IP: %s\n", ip)
 	} else {
 		fmt.Fprintln(a.out, "获取 IP 失败")
-		return err
+		firstErr = err
 	}
 
 	fmt.Fprintln(a.out)
 	fmt.Fprintln(a.out, "--- Google ---")
-	code, err := fetchStatus(client, "https://www.google.com")
+	code, err := a.fetchStatusFn(client, "https://www.google.com")
 	switch {
 	case err == nil && code == http.StatusOK:
 		fmt.Fprintf(a.out, "Google: OK (%d)\n", code)
 	case err != nil:
 		fmt.Fprintf(a.out, "Google: FAIL (%v)\n", err)
+		if firstErr == nil {
+			firstErr = err
+		}
 	default:
 		fmt.Fprintf(a.out, "Google: FAIL (%d)\n", code)
+		if firstErr == nil {
+			firstErr = fmt.Errorf("google status: %d", code)
+		}
 	}
 
 	fmt.Fprintln(a.out)
 	fmt.Fprintln(a.out, "--- 延迟 ---")
-	if latency, err := fetchLatency(client, "https://www.apple.com"); err == nil {
+	if latency, err := a.fetchLatencyFn(client, "https://www.apple.com"); err == nil {
 		fmt.Fprintf(a.out, "apple.com: %.3fs\n", latency.Seconds())
 	} else {
 		fmt.Fprintln(a.out, "apple.com: 超时")
+		if firstErr == nil {
+			firstErr = err
+		}
 	}
 
-	return nil
+	return firstErr
 }
 
 func (a *application) speedCmd() error {
@@ -272,13 +300,13 @@ func (a *application) speedCmd() error {
 	}
 
 	fmt.Fprintln(a.out, "=== 测速 ===")
-	client := proxyHTTPClient(a.proxy, 120*time.Second)
+	client := a.proxyClient(a.proxy, 120*time.Second)
 
 	fmt.Fprintln(a.out)
 	fmt.Fprintln(a.out, "--- 延迟 (5次平均) ---")
 	var samples []time.Duration
 	for i := 1; i <= 5; i++ {
-		latency, err := fetchLatency(client, "https://www.google.com")
+		latency, err := a.fetchLatencyFn(client, "https://www.google.com")
 		if err != nil {
 			fmt.Fprintf(a.out, "  #%d: 超时\n", i)
 			continue
@@ -314,7 +342,7 @@ func (a *application) speedCmd() error {
 func (a *application) downloadTest(client *http.Client, label string, bytes int) {
 	fmt.Fprintf(a.out, "--- 下载 (%s) ---\n", label)
 
-	metrics, err := runDownloadTest(client, a.downloadURL(bytes))
+	metrics, err := a.downloadRunner(client, a.downloadURL(bytes))
 	if err != nil {
 		fmt.Fprintln(a.out, "  测试失败")
 		return
@@ -359,7 +387,13 @@ func (a *application) listCmd() error {
 }
 
 func (a *application) useCmd(name string) error {
-	if a.isRunningViaControl() {
+	running, err := a.controlReachable()
+	if err != nil {
+		fmt.Fprintf(a.errOut, "检查运行状态失败: %v\n", err)
+		return err
+	}
+
+	if running {
 		reply, err := a.sendControl(ControlMsg{Action: "switch", Config: name})
 		if err != nil {
 			fmt.Fprintf(a.errOut, "切换失败: %v\n", err)
@@ -397,7 +431,7 @@ func (a *application) logCmd(follow bool) error {
 		lineCount = 50
 	}
 
-	lines, err := tailFile(file, lineCount)
+	lines, err := a.tailLogs(file, lineCount)
 	if err != nil {
 		fmt.Fprintf(a.errOut, "读取日志失败: %v\n", err)
 		return err
@@ -408,7 +442,7 @@ func (a *application) logCmd(follow bool) error {
 	}
 
 	if follow {
-		return followFile(file, a.out, 500*time.Millisecond, a.sleep)
+		return a.followLogs(file, a.out, 500*time.Millisecond, a.sleep)
 	}
 
 	return nil
@@ -441,13 +475,7 @@ func (a *application) pingCmd() error {
 	}
 
 	sort.Slice(results, func(i, j int) bool {
-		if results[i].err != nil && results[j].err == nil {
-			return false
-		}
-		if results[i].err == nil && results[j].err != nil {
-			return true
-		}
-		return results[i].latency < results[j].latency
+		return pingResultLess(results[i].err, results[j].err, results[i].latency, results[j].latency)
 	})
 
 	active := a.activeConfigName()
@@ -471,7 +499,13 @@ func (a *application) pingCmd() error {
 }
 
 func (a *application) proxyOnCmd() error {
-	if !a.isRunningViaControl() {
+	running, err := a.controlReachable()
+	if err != nil {
+		fmt.Fprintf(a.errOut, "检查运行状态失败: %v\n", err)
+		return err
+	}
+
+	if !running {
 		fmt.Fprintln(a.errOut, "Veil 未运行，请先 start")
 		return fmt.Errorf("veil 未运行")
 	}
@@ -523,11 +557,44 @@ func (a *application) proxyStatusCmd() error {
 	}
 
 	status := strings.TrimSpace(string(output))
-	if strings.Contains(status, "Enabled: Yes") {
+	if proxyStatusEnabled(status) {
 		fmt.Fprintf(a.out, "系统代理: 开启\n%s\n", status)
 		return nil
 	}
 
 	fmt.Fprintln(a.out, "系统代理: 关闭")
 	return nil
+}
+
+func proxyStatusEnabled(status string) bool {
+	for _, line := range strings.Split(status, "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+
+		if !strings.EqualFold(strings.TrimSpace(key), "Enabled") {
+			continue
+		}
+
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "yes", "on", "true":
+			return true
+		}
+
+		return false
+	}
+
+	return false
+}
+
+func pingResultLess(leftErr, rightErr error, leftLatency, rightLatency time.Duration) bool {
+	if leftErr != nil && rightErr == nil {
+		return false
+	}
+	if leftErr == nil && rightErr != nil {
+		return true
+	}
+
+	return leftLatency < rightLatency
 }
