@@ -8,7 +8,7 @@ import (
 )
 
 func TestTailFileReturnsLastNonEmptyLines(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "vpn.log")
+	path := filepath.Join(t.TempDir(), "veil.log")
 	content := "first\n\nsecond\nthird\nfourth\n"
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatalf("write log file: %v", err)
@@ -32,7 +32,7 @@ func TestTailFileReturnsLastNonEmptyLines(t *testing.T) {
 }
 
 func TestTailFileWithZeroLines(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "vpn.log")
+	path := filepath.Join(t.TempDir(), "veil.log")
 	if err := os.WriteFile(path, []byte("line\n"), 0644); err != nil {
 		t.Fatalf("write log file: %v", err)
 	}

@@ -79,7 +79,7 @@ func (a *application) run(args []string) int {
 		}
 	case "proxy":
 		if len(args) < 3 {
-			fmt.Fprintln(a.errOut, "用法: vpn proxy {on|off|status}")
+			fmt.Fprintln(a.errOut, "用法: veil proxy {on|off|status}")
 			return 1
 		}
 
@@ -97,7 +97,7 @@ func (a *application) run(args []string) int {
 				return 1
 			}
 		default:
-			fmt.Fprintln(a.errOut, "用法: vpn proxy {on|off|status}")
+			fmt.Fprintln(a.errOut, "用法: veil proxy {on|off|status}")
 			return 1
 		}
 	default:
@@ -137,7 +137,7 @@ func (a *application) ensureRunning() error {
 		return nil
 	}
 
-	fmt.Fprintln(a.out, "VPN 未运行，正在启动...")
+	fmt.Fprintln(a.out, "Veil 未运行，正在启动...")
 	if err := a.startCmd(); err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (a *application) ensureRunning() error {
 
 func (a *application) startCmd() error {
 	if a.isRunningViaControl() {
-		fmt.Fprintln(a.out, "VPN 已在运行")
+		fmt.Fprintln(a.out, "Veil 已在运行")
 		return nil
 	}
 
@@ -186,25 +186,25 @@ func (a *application) startCmd() error {
 
 	if a.isRunningViaControl() {
 		reply, _ := a.sendControl(ControlMsg{Action: "status"})
-		fmt.Fprintf(a.out, "VPN 已启动 [%s, 配置: %s]\n", reply.Status, reply.Config)
+		fmt.Fprintf(a.out, "Veil 已启动 [%s, 配置: %s]\n", reply.Status, reply.Config)
 		fmt.Fprintf(a.out, "SOCKS5 代理: %s\n", a.proxy)
 		return nil
 	}
 
 	fmt.Fprintf(a.errOut, "启动失败，查看日志: %s\n", a.paths.LogFile)
-	return fmt.Errorf("vpn 启动失败")
+	return fmt.Errorf("veil 启动失败")
 }
 
 func (a *application) stopCmd() error {
 	reply, err := a.sendControl(ControlMsg{Action: "stop"})
 	if err != nil {
-		fmt.Fprintln(a.out, "VPN 未运行")
+		fmt.Fprintln(a.out, "Veil 未运行")
 		_ = os.Remove(a.paths.PIDFile)
 		return nil
 	}
 
 	if reply.OK {
-		fmt.Fprintln(a.out, "VPN 已停止")
+		fmt.Fprintln(a.out, "Veil 已停止")
 	}
 
 	_ = os.Remove(a.paths.PIDFile)
@@ -216,12 +216,12 @@ func (a *application) stopCmd() error {
 func (a *application) statusCmd() error {
 	reply, err := a.sendControl(ControlMsg{Action: "status"})
 	if err != nil {
-		fmt.Fprintln(a.out, "VPN 未运行")
+		fmt.Fprintln(a.out, "Veil 未运行")
 		_ = os.Remove(a.paths.PIDFile)
 		return nil
 	}
 
-	fmt.Fprintf(a.out, "VPN 运行中 [%s, 配置: %s]\n", reply.Status, reply.Config)
+	fmt.Fprintf(a.out, "Veil 运行中 [%s, 配置: %s]\n", reply.Status, reply.Config)
 	fmt.Fprintf(a.out, "代理: socks5://%s\n", a.proxy)
 	return nil
 }
@@ -472,8 +472,8 @@ func (a *application) pingCmd() error {
 
 func (a *application) proxyOnCmd() error {
 	if !a.isRunningViaControl() {
-		fmt.Fprintln(a.errOut, "VPN 未运行，请先 start")
-		return fmt.Errorf("vpn 未运行")
+		fmt.Fprintln(a.errOut, "Veil 未运行，请先 start")
+		return fmt.Errorf("veil 未运行")
 	}
 
 	host, port := splitProxyEndpoint(a.proxy)

@@ -48,10 +48,10 @@ func newTestApplication(t *testing.T) (*application, *bytes.Buffer, *bytes.Buffe
 	t.Helper()
 
 	homeDir := t.TempDir()
-	controlSocket := filepath.Join(os.TempDir(), fmt.Sprintf("vpn-test-%s.sock", filepath.Base(homeDir)))
+	controlSocket := filepath.Join(os.TempDir(), fmt.Sprintf("veil-test-%s.sock", filepath.Base(homeDir)))
 	app := newApplication(newAppPaths(homeDir, controlSocket))
-	if err := os.MkdirAll(app.paths.VPNDir, 0755); err != nil {
-		t.Fatalf("create vpn dir: %v", err)
+	if err := os.MkdirAll(app.paths.VeilDir, 0755); err != nil {
+		t.Fatalf("create veil dir: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = os.Remove(controlSocket)
@@ -64,7 +64,7 @@ func newTestApplication(t *testing.T) (*application, *bytes.Buffer, *bytes.Buffe
 	app.sleep = func(time.Duration) {}
 	app.runtime = &fakeXrayRuntime{version: "test"}
 	app.daemonLauncher = func(binaryPath, logFile string) error { return nil }
-	app.binaryPath = "vpn"
+	app.binaryPath = "veil"
 
 	return app, out, errOut
 }
@@ -87,12 +87,12 @@ func writeConfigFile(t *testing.T, app *application, name string) string {
 func TestRunWithoutArgsPrintsUsage(t *testing.T) {
 	app, out, _ := newTestApplication(t)
 
-	code := app.run([]string{"vpn"})
+	code := app.run([]string{"veil"})
 	if code != 1 {
 		t.Fatalf("run() = %d, want 1", code)
 	}
 
-	if !strings.Contains(out.String(), "用法: vpn") {
+	if !strings.Contains(out.String(), "用法: veil") {
 		t.Fatalf("usage output missing: %s", out.String())
 	}
 }
@@ -101,12 +101,12 @@ func TestRunUseWithoutNameShowsList(t *testing.T) {
 	app, out, errOut := newTestApplication(t)
 	writeConfigFile(t, app, "default")
 
-	code := app.run([]string{"vpn", "use"})
+	code := app.run([]string{"veil", "use"})
 	if code != 1 {
 		t.Fatalf("run() = %d, want 1", code)
 	}
 
-	if !strings.Contains(errOut.String(), "用法: vpn use <配置名>") {
+	if !strings.Contains(errOut.String(), "用法: veil use <配置名>") {
 		t.Fatalf("expected use usage, got: %s", errOut.String())
 	}
 
@@ -165,7 +165,7 @@ func TestStartCmdLaunchesDaemonAndPrintsStatus(t *testing.T) {
 		t.Fatal("daemon launcher was not called")
 	}
 
-	if !strings.Contains(out.String(), "VPN 已启动") {
+	if !strings.Contains(out.String(), "Veil 已启动") {
 		t.Fatalf("expected start output, got: %s", out.String())
 	}
 

@@ -1,96 +1,96 @@
-# vpn-script
+# veil
 
-VPN 代理管理工具，Go 实现，基于 xray-core + SOCKS5。
+Veil 代理管理工具，Go 实现，基于 xray-core + SOCKS5。
 
 ## 安装
 
 ```bash
 cd go
-go build -o /usr/local/bin/vpn .
+go build -o /usr/local/bin/veil .
 ```
 
 ## 用法
 
 ```bash
 # 启动代理 (后台 daemon 常驻)
-vpn start
+veil start
 
 # 停止代理
-vpn stop
+veil stop
 
 # 重启代理
-vpn restart
+veil restart
 
 # 查看运行状态
-vpn status
+veil status
 
 # 版本信息
-vpn version
+veil version
 ```
 
 ## 配置管理
 
 ```bash
 # 列出所有配置
-vpn list
+veil list
 
 # 切换配置 (运行中热切换，无需重启)
-vpn use <配置名>
+veil use <配置名>
 ```
 
 ## 测试 & 测速
 
 ```bash
 # 连通性测试 (出口 IP / Google / 延迟)
-vpn test
+veil test
 
 # 测速 (5 次延迟平均 + 10MB/50MB 下载)
-vpn speed
+veil speed
 
 # 所有节点延迟排行
-vpn ping
+veil ping
 ```
 
 ## 日志
 
 ```bash
 # 查看最近 30 行日志
-vpn log
+veil log
 
 # 实时跟踪日志
-vpn log -f
+veil log -f
 ```
 
 ## 系统代理 (macOS)
 
 ```bash
 # 开启系统代理
-vpn proxy on
+veil proxy on
 
 # 关闭系统代理
-vpn proxy off
+veil proxy off
 
 # 查看系统代理状态
-vpn proxy status
+veil proxy status
 ```
 
 ## 配置文件
 
-将 xray 配置文件放到 `~/vpn/configs/*.json`：
+将 xray 配置文件放到 `~/veil/configs/*.json`：
 
 ```
-~/vpn/
+~/veil/
 ├── configs/
 │   ├── default.json    # 配置文件
 │   ├── tokyo.json
 │   └── sg.json
 ├── config.json         -> configs/default.json  (当前激活，symlink)
-├── vpn.pid
-└── vpn.log
+├── veil.pid
+└── veil.log
 ```
 
 - SOCKS5 代理监听 `127.0.0.1:1080`
-- Unix socket 控制：`/tmp/vpn-control.sock`
+- Unix socket 控制：`/tmp/veil-control.sock`
 - 单二进制，Go 编译，无外部依赖
 
 ## 技术架构

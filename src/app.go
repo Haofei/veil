@@ -11,13 +11,13 @@ import (
 
 const (
 	defaultProxy = "127.0.0.1:1080"
-	appName      = "vpn"
+	appName      = "veil"
 	appVersion   = "2.0.0"
 )
 
 type appPaths struct {
 	HomeDir       string
-	VPNDir        string
+	VeilDir        string
 	ConfigDir     string
 	ActiveConfig  string
 	PIDFile       string
@@ -54,22 +54,22 @@ type application struct {
 }
 
 func newAppPaths(homeDir, controlSocket string) appPaths {
-	vpnDir := filepath.Join(homeDir, "vpn")
+	veilDir := filepath.Join(homeDir, "veil")
 
 	return appPaths{
 		HomeDir:       homeDir,
-		VPNDir:        vpnDir,
-		ConfigDir:     filepath.Join(vpnDir, "configs"),
-		ActiveConfig:  filepath.Join(vpnDir, "config.json"),
-		PIDFile:       filepath.Join(vpnDir, "vpn.pid"),
-		LogFile:       filepath.Join(vpnDir, "vpn.log"),
+		VeilDir:        veilDir,
+		ConfigDir:     filepath.Join(veilDir, "configs"),
+		ActiveConfig:  filepath.Join(veilDir, "config.json"),
+		PIDFile:       filepath.Join(veilDir, "veil.pid"),
+		LogFile:       filepath.Join(veilDir, "veil.log"),
 		ControlSocket: controlSocket,
 	}
 }
 
 func defaultAppPaths() appPaths {
 	homeDir, _ := os.UserHomeDir()
-	return newAppPaths(homeDir, "/tmp/vpn-control.sock")
+	return newAppPaths(homeDir, "/tmp/veil-control.sock")
 }
 
 func newApplication(paths appPaths) *application {

@@ -23,7 +23,7 @@ func TestReconnectSignalTriggersAfterThreshold(t *testing.T) {
 }
 
 func TestFollowFileStreamsAppends(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "vpn.log")
+	path := filepath.Join(t.TempDir(), "veil.log")
 	if err := os.WriteFile(path, nil, 0644); err != nil {
 		t.Fatalf("write log: %v", err)
 	}

@@ -37,7 +37,7 @@ func (a *application) daemonMain() int {
 		return 1
 	}
 
-	a.logger().Printf("VPN 已启动 (xray-core %s, 配置: %s)", a.runtime.Version(), a.activeConfigName())
+	a.logger().Printf("Veil 已启动 (xray-core %s, 配置: %s)", a.runtime.Version(), a.activeConfigName())
 
 	listener, err := a.startControlListener()
 	if err != nil {

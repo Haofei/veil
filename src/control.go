@@ -132,7 +132,7 @@ func (a *application) sendControl(msg ControlMsg) (ControlReply, error) {
 
 	conn, err := net.DialTimeout("unix", a.paths.ControlSocket, 3*time.Second)
 	if err != nil {
-		return ControlReply{}, fmt.Errorf("VPN 未运行")
+		return ControlReply{}, fmt.Errorf("Veil 未运行")
 	}
 	defer conn.Close()
 

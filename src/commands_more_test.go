@@ -82,7 +82,7 @@ func TestEnsureRunningStartsDaemonWhenStopped(t *testing.T) {
 		t.Fatalf("ensureRunning() error = %v", err)
 	}
 
-	if !strings.Contains(out.String(), "VPN 未运行，正在启动") {
+	if !strings.Contains(out.String(), "Veil 未运行，正在启动") {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 }
@@ -103,7 +103,7 @@ func TestStopCmdRunning(t *testing.T) {
 		t.Fatalf("stopCmd() error = %v", err)
 	}
 
-	if !strings.Contains(out.String(), "VPN 已停止") {
+	if !strings.Contains(out.String(), "Veil 已停止") {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 	if _, err := os.Stat(app.paths.PIDFile); !os.IsNotExist(err) {
@@ -125,7 +125,7 @@ func TestStatusCmdRunning(t *testing.T) {
 	}
 
 	output := out.String()
-	if !strings.Contains(output, "VPN 运行中") || !strings.Contains(output, "default") {
+	if !strings.Contains(output, "Veil 运行中") || !strings.Contains(output, "default") {
 		t.Fatalf("unexpected output: %s", output)
 	}
 }
@@ -134,7 +134,7 @@ func TestVersionCmd(t *testing.T) {
 	app, out, _ := newTestApplication(t)
 	app.versionCmd()
 
-	if !strings.Contains(out.String(), "vpn 2.0.0 (xray-core test)") {
+	if !strings.Contains(out.String(), "veil 2.0.0 (xray-core test)") {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
 }
@@ -271,7 +271,7 @@ func TestProxyOnCmdRequiresRunning(t *testing.T) {
 	if err := app.proxyOnCmd(); err == nil {
 		t.Fatal("proxyOnCmd() expected error")
 	}
-	if !strings.Contains(errOut.String(), "VPN 未运行") {
+	if !strings.Contains(errOut.String(), "Veil 未运行") {
 		t.Fatalf("unexpected stderr: %s", errOut.String())
 	}
 }

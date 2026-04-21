@@ -1,4 +1,4 @@
-module github.com/olwang/vpn-script
+module github.com/Haofei/veil
 
 go 1.26.2
 
